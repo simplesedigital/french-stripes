@@ -139,10 +139,53 @@ def google_ads(start, end):
     return out
 
 
+SPREADSHEET_ID = "10hb4JD9pcBdrUjh2frlt-BcNIlKp7QSMlE0t9U_2EE8"
+SHEETS_API = f"https://sheets.googleapis.com/v4/spreadsheets/{SPREADSHEET_ID}"
+
+
+def sheets_call(creds, path, body=None):
+    req = urllib.request.Request(
+        SHEETS_API + path, data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + creds.token, "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=60))
+
+
+def write_sheet(days, yesterday):
+    """Write each day's cells into its month tab. Returns a list of notes."""
+    import google.auth.transport.requests
+    from urllib.parse import quote
+    creds = credentials(["https://www.googleapis.com/auth/spreadsheets"])
+    creds.refresh(google.auth.transport.requests.Request())
+    tabs = {s["properties"]["title"] for s in
+            sheets_call(creds, "?fields=sheets.properties.title")["sheets"]}
+    notes, data = [], []
+    for day in days:
+        tab, col, dnum = day["tab"], day["column"], int(day["date"][-2:])
+        if tab not in tabs:
+            notes.append(f"{day['date']}: aba '{tab}' não existe; dia não gravado")
+            continue
+        hdr = sheets_call(creds, f"/values/{quote(f'{tab}!{col}6')}").get("values", [[""]])[0][0]
+        if str(hdr).strip() != str(dnum):
+            notes.append(f"{day['date']}: {tab}!{col}6 = '{hdr}', esperado {dnum}; dia não gravado")
+            continue
+        for row, val in day["cells"].items():
+            data.append({"range": f"{tab}!{col}{row}", "values": [[val]]})
+        day["written"] = True
+    ytab = MONTH_TABS[yesterday.month]
+    if ytab in tabs:
+        data.append({"range": f"{ytab}!E5", "values": [[yesterday.day]]})
+    if data:
+        sheets_call(creds, "/values:batchUpdate",
+                    {"valueInputOption": "USER_ENTERED", "data": data})
+    return notes
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--end", help="last day (YYYY-MM-DD); default yesterday in BRT")
     ap.add_argument("--days", type=int, default=3)
+    ap.add_argument("--write", action="store_true",
+                    help="write the values into the spreadsheet (service account needs edit access)")
     a = ap.parse_args()
     end = date.fromisoformat(a.end) if a.end else datetime.now(BRT).date() - timedelta(days=1)
     start = end - timedelta(days=a.days - 1)
@@ -187,7 +230,14 @@ def main():
                        "column": col_letter(23 + d.day),
                        "cells": dict(sorted(cells.items()))})
         d += timedelta(days=1)
-    json.dump({"days": result, "errors": errors}, sys.stdout, ensure_ascii=False, indent=1)
+    notes = []
+    if a.write:
+        try:
+            notes = write_sheet(result, end)
+        except Exception as e:
+            errors.append(f"Sheets: {e}")
+    json.dump({"days": result, "errors": errors, "notes": notes}, sys.stdout,
+              ensure_ascii=False, indent=1)
     print()
     return 1 if errors else 0
 
