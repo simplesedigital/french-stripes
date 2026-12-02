@@ -10,7 +10,7 @@ the month tab of spreadsheet 10hb4JD9pcBdrUjh2frlt-BcNIlKp7QSMlE0t9U_2EE8.
 
 Env vars: GA4_SERVICE_ACCOUNT_JSON_B64, GA4_PROPERTY_ID, GOOGLE_ADS_CUSTOMER_ID,
 GOOGLE_ADS_LOGIN_CUSTOMER_ID. Nuvemshop auth is injected by the network proxy.
-Meta Ads rows (59, 61, 62) are NOT covered: there is no Meta API access here.
+Meta Ads (rows 59, 61, 62) comes from the Marketing API; its token is injected by the proxy.
 """
 import argparse
 import base64
@@ -180,6 +180,31 @@ def write_sheet(days, yesterday):
     return notes
 
 
+META_AD_ACCOUNT = os.environ.get("META_AD_ACCOUNT_ID", "act_174123601")
+META_API_VERSION = "v23.0"
+
+
+def meta_ads(start, end):
+    """Daily link clicks, spend and purchase value (panel) for the Meta ad account.
+    Auth is injected by the network proxy for graph.facebook.com."""
+    from urllib.parse import urlencode
+    params = urlencode({
+        "level": "account", "time_increment": 1, "limit": 100,
+        "time_range": json.dumps({"since": start.isoformat(), "until": end.isoformat()}),
+        "fields": "date_start,spend,inline_link_clicks,action_values"})
+    url = f"https://graph.facebook.com/{META_API_VERSION}/{META_AD_ACCOUNT}/insights?{params}"
+    out = {}
+    while url:
+        res = json.load(urllib.request.urlopen(url, timeout=60))
+        for d in res.get("data", []):
+            av = {a["action_type"]: float(a["value"]) for a in d.get("action_values", [])}
+            out[d["date_start"].replace("-", "")] = (
+                int(d.get("inline_link_clicks", 0)), float(d.get("spend", 0)),
+                av.get("omni_purchase", av.get("purchase", 0.0)))
+        url = res.get("paging", {}).get("next")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--end", help="last day (YYYY-MM-DD); default yesterday in BRT")
@@ -203,6 +228,10 @@ def main():
         ads = google_ads(start, end)
     except Exception as e:
         ads, errors = {}, errors + [f"Google Ads: {e}"]
+    try:
+        meta = meta_ads(start, end)
+    except Exception as e:
+        meta, errors = None, errors + [f"Meta Ads: {e}"]
 
     result = []
     d = start
@@ -226,6 +255,9 @@ def main():
         if "Google Ads" not in " ".join(errors):
             c, cost, val = ads.get(k, (0, 0.0, 0.0))
             cells[47], cells[49], cells[50] = c, round(cost, 2), round(val, 2)
+        if meta is not None:
+            c, spend, val = meta.get(k, (0, 0.0, 0.0))
+            cells[59], cells[61], cells[62] = c, round(spend, 2), round(val, 2)
         result.append({"date": d.isoformat(), "tab": MONTH_TABS[d.month],
                        "column": col_letter(23 + d.day),
                        "cells": dict(sorted(cells.items()))})
